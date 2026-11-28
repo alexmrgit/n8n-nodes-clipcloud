@@ -1,7 +1,4 @@
 dist
 node_modules
 .DS_Store
-.agents/
-AGENTS.md
-CLAUDE.md
 *.tsbuildinfo
