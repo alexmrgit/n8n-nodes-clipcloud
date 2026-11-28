@@ -11,7 +11,7 @@
     "image generation",
     "text to image",
     "ai image",
-    "stable diffusion"
+    "ai agent tool"
   ],
   "author": {
     "name": "ClipLabs",
@@ -31,7 +31,9 @@
     "prepublishOnly": "n8n-node prerelease"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/tsconfig.tsbuildinfo",
+    "!dist/package.json"
   ],
   "n8n": {
     "n8nNodesApiVersion": 1,

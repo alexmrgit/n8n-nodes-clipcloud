@@ -14,6 +14,15 @@ import { NodeApiError, NodeConnectionTypes, NodeOperationError, sleep } from 'n8
 
 type Caller = IExecuteFunctions | ILoadOptionsFunctions;
 
+interface Pending {
+	i: number;
+	id: string;
+	extra: IDataObject;
+	interval: number;
+	nextCheck: number;
+	deadline: number;
+}
+
 interface ApiReply {
 	status: number;
 	body: IDataObject;
@@ -110,8 +119,16 @@ async function api(
 	}
 }
 
+/** API text without invisible characters and the "Error!" prefix. */
+function clean(text: unknown): string {
+	return String(text ?? '')
+		.replace(/[\u200B-\u200D\uFEFF]/g, '')
+		.replace(/^Error!\s*/i, '')
+		.trim();
+}
+
 function fail(ctx: IExecuteFunctions, reply: ApiReply, itemIndex: number, hint?: string): never {
-	const message = String(reply.body.message || `ClipCloud answered with HTTP ${reply.status}`);
+	const message = clean(reply.body.message) || `ClipCloud answered with HTTP ${reply.status}`;
 	const extra = reply.body.errors ? ` ${JSON.stringify(reply.body.errors)}` : '';
 	throw new NodeApiError(ctx.getNode(), reply.body as JsonObject, {
 		message: `${message}${extra}`,
@@ -175,7 +192,7 @@ function blocked(ctx: IExecuteFunctions, itemIndex: number): never {
 /** Generation ended without images: content filter or a failed job. */
 function notMade(ctx: IExecuteFunctions, body: IDataObject, itemIndex: number): never {
 	if (Number(body.censored) > 0) blocked(ctx, itemIndex);
-	throw new NodeOperationError(ctx.getNode(), String(body.message || 'The images were not made'), {
+	throw new NodeOperationError(ctx.getNode(), clean(body.message) || 'The images were not made', {
 		itemIndex,
 		description: 'Run it again. Failed images are not charged.',
 	});
@@ -195,6 +212,7 @@ async function toItems(
 	const out: INodeExecutionData[] = [];
 	for (let n = 0; n < results.length; n++) {
 		const json: IDataObject = {
+			status: 'succeeded',
 			creationId: body.creation_id,
 			imageUrl: results[n],
 			imageIndex: n,
@@ -202,8 +220,9 @@ async function toItems(
 			censored: body.censored ?? 0,
 			...extra,
 		};
-		if (body.cost !== undefined) json.cost = body.cost;
-		if (body.free_cost !== undefined) json.freeCost = body.free_cost;
+		// for the whole generation: paid credits ($0.0025 each) or free images used
+		if (body.cost !== undefined) json.costCredits = body.cost;
+		if (body.free_cost !== undefined) json.freeImagesUsed = body.free_cost;
 		const item: INodeExecutionData = { json, pairedItem: { item: i } };
 		if (download) {
 			const file = (await ctx.helpers.httpRequest({
@@ -213,8 +232,8 @@ async function toItems(
 				returnFullResponse: true,
 				timeout: 120000,
 			})) as { body: ArrayBuffer; headers: IDataObject };
-			const name = results[n].split('/').pop()?.split('?')[0] || `clipcloud-${n + 1}.webp`;
 			const mime = String(file.headers['content-type'] || 'image/webp').split(';')[0];
+			const name = `clipcloud-${String(body.creation_id).slice(0, 8)}-${n + 1}.${mime.split('/')[1] || 'webp'}`;
 			item.binary = {
 				[field]: await ctx.helpers.prepareBinaryData(Buffer.from(file.body), name, mime),
 			};
@@ -451,8 +470,15 @@ export class ClipCloud implements INodeType {
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
-		const returnData: INodeExecutionData[] = [];
+		const output: INodeExecutionData[][] = items.map(() => []);
+		const pending: Pending[] = [];
 
+		const failed = (i: number, error: unknown) => {
+			if (!this.continueOnFail()) throw asNodeError(this, error, i);
+			output[i] = [{ json: { error: (error as Error).message }, pairedItem: { item: i } }];
+		};
+
+		// Step 1: run quick operations and start every generation, so they all work at the same time.
 		for (let i = 0; i < items.length; i++) {
 			try {
 				const resource = this.getNodeParameter('resource', i) as string;
@@ -463,36 +489,27 @@ export class ClipCloud implements INodeType {
 					if (reply.status !== 200) fail(this, reply, i, hintFor(reply.status));
 					const { success, ...rest } = reply.body;
 					void success;
-					returnData.push({ json: rest, pairedItem: { item: i } });
-					continue;
-				}
-
-				if (resource === 'style' && operation === 'getAll') {
+					output[i] = [{ json: rest, pairedItem: { item: i } }];
+				} else if (resource === 'style' && operation === 'getAll') {
 					const reply = await api(this, 'GET', '/api/styles');
 					if (reply.status !== 200) fail(this, reply, i, hintFor(reply.status));
-					for (const style of (reply.body.styles as IDataObject[]) || []) {
-						returnData.push({ json: style, pairedItem: { item: i } });
-					}
-					continue;
-				}
-
-				if (resource === 'image' && operation === 'get') {
+					output[i] = ((reply.body.styles as IDataObject[]) || []).map((style) => ({
+						json: style,
+						pairedItem: { item: i },
+					}));
+				} else if (resource === 'image' && operation === 'get') {
 					const id = (this.getNodeParameter('creationId', i) as string).trim();
 					const body = await getCreation(this, id, i);
 					if (isDone(body)) {
-						returnData.push(...(await toItems(this, body, i, {})));
+						output[i] = await toItems(this, body, i, {});
 					} else if (isRunning(body)) {
-						returnData.push({
-							json: { creationId: id, status: 'in_progress' },
-							pairedItem: { item: i },
-						});
+						output[i] = [
+							{ json: { status: 'in_progress', creationId: id }, pairedItem: { item: i } },
+						];
 					} else {
 						notMade(this, body, i);
 					}
-					continue;
-				}
-
-				if (resource === 'image' && operation === 'generate') {
+				} else if (resource === 'image' && operation === 'generate') {
 					const prompt = (this.getNodeParameter('prompt', i) as string).trim();
 					const styleName = this.getNodeParameter('styleName', i) as string;
 					const wait = this.getNodeParameter('waitForResult', i, true) as boolean;
@@ -518,55 +535,67 @@ export class ClipCloud implements INodeType {
 						);
 					}
 					const extra: IDataObject = { prompt, styleName };
-					if (!wait) {
-						returnData.push({
-							json: { creationId: id, status: 'in_progress', ...extra },
-							pairedItem: { item: i },
+					if (wait) {
+						const interval = Number(options.pollInterval ?? 15) * 1000;
+						pending.push({
+							i,
+							id,
+							extra,
+							interval,
+							nextCheck: Date.now() + interval,
+							deadline: Date.now() + Number(options.timeout ?? 30) * 60000,
 						});
-						continue;
+					} else {
+						output[i] = [
+							{
+								json: { status: 'in_progress', creationId: id, ...extra },
+								pairedItem: { item: i },
+							},
+						];
 					}
+				} else {
+					throw new NodeOperationError(
+						this.getNode(),
+						`Unknown operation "${operation}" for "${resource}"`,
+						{ itemIndex: i },
+					);
+				}
+			} catch (error) {
+				failed(i, error);
+			}
+		}
 
-					const interval = Number(options.pollInterval ?? 15) * 1000;
-					const deadline = Date.now() + Number(options.timeout ?? 30) * 60000;
-					let body: IDataObject = { success: true, status: 'in_progress' };
-					while (isRunning(body)) {
-						if (Date.now() >= deadline) {
+		// Step 2: wait for all started generations together.
+		while (pending.length) {
+			const next = Math.min(...pending.map((p) => p.nextCheck));
+			await sleep(Math.max(0, next - Date.now()));
+			for (const p of pending.filter((x) => x.nextCheck <= Date.now())) {
+				try {
+					const body = await getCreation(this, p.id, p.i);
+					if (isRunning(body)) {
+						if (Date.now() + p.interval > p.deadline) {
 							throw new NodeOperationError(
 								this.getNode(),
-								`Images were not ready in time [ID ${id}]`,
+								`Images were not ready in time [ID ${p.id}]`,
 								{
-									itemIndex: i,
+									itemIndex: p.i,
 									description:
 										'The generation keeps running. Get the images later with the Get operation and this ID, or raise the timeout.',
 								},
 							);
 						}
-						await sleep(interval);
-						body = await getCreation(this, id as string, i);
+						p.nextCheck = Date.now() + p.interval;
+						continue;
 					}
-					if (!isDone(body)) {
-						notMade(this, body, i);
-					}
-					returnData.push(...(await toItems(this, body, i, extra)));
-					continue;
+					if (!isDone(body)) notMade(this, body, p.i);
+					output[p.i] = await toItems(this, body, p.i, p.extra);
+				} catch (error) {
+					failed(p.i, error);
 				}
-
-				throw new NodeOperationError(
-					this.getNode(),
-					`Unknown operation "${operation}" for "${resource}"`,
-					{
-						itemIndex: i,
-					},
-				);
-			} catch (error) {
-				if (this.continueOnFail()) {
-					returnData.push({ json: { error: (error as Error).message }, pairedItem: { item: i } });
-					continue;
-				}
-				throw asNodeError(this, error, i);
+				pending.splice(pending.indexOf(p), 1);
 			}
 		}
 
-		return [returnData];
+		return [output.flat()];
 	}
 }

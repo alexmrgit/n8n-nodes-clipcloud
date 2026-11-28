@@ -2,4 +2,6 @@
 
 ## 0.1.0
 
-- First version: Generate and Get images, Get Many styles, Get Balance.
+- Image: Generate (waits for the result, downloads the images) and Get.
+- Style: Get Many. Account: Get Balance.
+- Many input items run at the same time.
