@@ -28,7 +28,7 @@ export class ClipCloudApi implements ICredentialType {
 			required: true,
 			placeholder: 'e.g. clip-xxxxxxxx',
 			description:
-				'Your ClipCloud API key. It starts with "clip-". Get it free in the web panel at https://clipcloud.cliplabs.top/panel/ or from the Telegram bot @clipcloudbot.',
+				'Your ClipCloud API key. It starts with "clip-". Get it free in the web panel at https://clipcloud.cliplabs.top/panel/ or in the Telegram bot @clipcloudbot. Every key gets 25 free images a day. For more, top up the balance in the same panel or bot.',
 		},
 		{
 			displayName: 'Base URL',

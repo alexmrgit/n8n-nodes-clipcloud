@@ -15,6 +15,12 @@ In n8n open **Settings > Community Nodes**, click **Install** and enter `n8n-nod
 1. Get a free API key in the [ClipCloud panel](https://clipcloud.cliplabs.top/panel/) or from the Telegram bot [@clipcloudbot](https://t.me/clipcloudbot). The key starts with `clip-`.
 2. In n8n create a **ClipCloud API** credential and paste the key. Leave **Base URL** as is.
 
+## Free images and top-up
+
+- Every API key gets 25 free images per day in all styles.
+- After that, images are paid from the balance of your key. Top up in the [ClipCloud panel](https://clipcloud.cliplabs.top/panel/) or in [@clipcloudbot](https://t.me/clipcloudbot), the same places where you get the key.
+- Check what is left with **Account > Get Balance**. When both run out, the node stops with "Not enough balance".
+
 ## Operations
 
 | Resource | Operation | What it does |

@@ -148,6 +148,14 @@ function asNodeError(
 	return new NodeApiError(ctx.getNode(), error as JsonObject, { itemIndex });
 }
 
+const TOP_UP =
+	'Top up the balance in the ClipCloud web panel (https://clipcloud.cliplabs.top/panel/) or in the Telegram bot @clipcloudbot.';
+
+/** ClipCloud answers 400 "Not enough free generations left" when the free images and the paid balance are used up. */
+function isNoBalance(reply: ApiReply): boolean {
+	return reply.status === 400 && /not enough|balance|free generations/i.test(clean(reply.body.message));
+}
+
 function hintFor(status: number): string | undefined {
 	if (status === 401)
 		return 'Check the API key in the ClipCloud credentials. It starts with "clip-".';
@@ -251,7 +259,7 @@ export class ClipCloud implements INodeType {
 		group: ['transform'],
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
-		description: 'Generate AI images from text in 35 styles with ClipCloud',
+		description: 'Generate AI images from text in 35 styles with ClipCloud. 25 free images a day.',
 		defaults: { name: 'ClipCloud' },
 		usableAsTool: true,
 		inputs: [NodeConnectionTypes.Main],
@@ -526,6 +534,14 @@ export class ClipCloud implements INodeType {
 
 					const started = await api(this, 'POST', '/api/creation', request);
 					const id = started.body.creation_id;
+					if (isNoBalance(started)) {
+						throw new NodeApiError(this.getNode(), started.body as JsonObject, {
+							message: 'Not enough balance',
+							description: `The 25 free images for today are used and the paid balance is empty. ${TOP_UP} Free images come back tomorrow.`,
+							httpCode: '400',
+							itemIndex: i,
+						});
+					}
 					if (started.status !== 200 || started.body.success !== true || typeof id !== 'string') {
 						fail(
 							this,
